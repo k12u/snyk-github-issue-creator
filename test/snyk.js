@@ -79,7 +79,7 @@ test('request() retries 429 and 5xx, honouring Retry-After', async (t) => {
   t.equal(projects.length, 1)
   t.equal(sleeps.length, 2)
   t.equal(sleeps[0], 7000, 'uses Retry-After')
-  t.ok(sleeps[1] >= 4000 && sleeps[1] < 5000, 'exponential backoff on 2nd attempt')
+  t.ok(sleeps[1] >= 4000 && sleeps[1] < 5000, 'exponential backoff from 2s on 5xx (2nd attempt)')
   t.end()
 })
 
@@ -101,6 +101,23 @@ test('request() does not retry other client errors and gives up after max retrie
     (err) => t.equal(err.statusCode, 429)
   )
   t.equal(attempts, 6, '1 try + 5 retries')
-  t.ok(sleeps.every((ms) => ms <= 60000), 'backoff is capped')
+  t.ok(sleeps[0] >= 10000 && sleeps[0] < 11000, '429 without Retry-After starts at 10s')
+  t.ok(sleeps.every((ms) => ms <= 60000), 'backoff is capped at 60s')
+  t.end()
+})
+
+test('retryDelayMs() honours Retry-After beyond the backoff cap, in both formats', (t) => {
+  const { retryDelayMs, parseRetryAfter } = Snyk
+  const now = Date.parse('2026-12-13T00:00:00Z')
+
+  t.equal(retryDelayMs(httpError(429, { 'retry-after': '120' }), 0, now), 120000, 'delta-seconds above 60s is not reduced')
+  t.equal(retryDelayMs(httpError(429, { 'retry-after': 'Sun, 13 Dec 2026 00:01:30 GMT' }), 0, now), 90000, 'HTTP-date')
+  t.equal(retryDelayMs(httpError(429, { 'retry-after': 'Sat, 12 Dec 2026 23:59:00 GMT' }), 0, now), 0, 'HTTP-date in the past')
+  t.equal(retryDelayMs(httpError(429, { 'retry-after': '3600' }), 0, now), 300000, 'capped at 5 minutes')
+
+  const fallback = retryDelayMs(httpError(429, { 'retry-after': 'soon' }), 1, now)
+  t.ok(fallback >= 20000 && fallback < 21000, 'invalid value falls back to backoff')
+  t.equal(parseRetryAfter(undefined), undefined)
+  t.equal(parseRetryAfter('-5'), undefined, 'negative is invalid')
   t.end()
 })
